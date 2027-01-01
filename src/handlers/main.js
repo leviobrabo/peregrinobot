@@ -1,4 +1,7 @@
 const { bot } = require("../bot");
+const { safeRegistrations, sendLogNotification } = require("../utils/telegram-resilience");
+const { onSafe, onceSafe, onTextSafe } = safeRegistrations(bot);
+const notifyLog = (text, options = {}) => sendLogNotification(bot, groupId, text, options, process.env.LOG_REPLY_MESSAGE_ID);
 const { ChatModel, UserModel, PlanoModel, StatsModel } = require("../database");
 const CronJob = require("cron").CronJob;
 const fs = require('fs');
@@ -96,7 +99,7 @@ async function trackCommand(commandName) {
   } catch (_) {}
 }
 
-bot.on("message", async (msg) => {
+onSafe("message", async (msg) => {
   try {
     if (
       msg.chat.type === "private" &&
@@ -136,7 +139,7 @@ bot.on("message", async (msg) => {
         console.log(`Usuário ${msg.from.id} salvo no banco de dados.`);
 
         const message = `#${nameBot} #New_User\n        <b>User:</b> <a href="tg://user?id=${user.user_id}">${user.firstname}</a>\n        <b>ID:</b> <code>${user.user_id}</code>\n        <b>Username:</b> ${user.username ? `@${user.username}` : "Não informado"}`;
-        bot.sendMessage(groupId, message, { parse_mode: "HTML", ...(process.env.LOG_REPLY_MESSAGE_ID ? { reply_to_message_id: Number(process.env.LOG_REPLY_MESSAGE_ID) } : {}) });
+        await notifyLog(message, { parse_mode: "HTML" });
       }
 
       trackCommand(commandText);
@@ -148,7 +151,7 @@ bot.on("message", async (msg) => {
 
 // ENTRADA E SAÍDA DE GRUPOS
 
-bot.on("new_chat_members", async (msg) => {
+onSafe("new_chat_members", async (msg) => {
   const chatId = msg.chat.id;
   const chatName = msg.chat.title;
 
@@ -195,14 +198,7 @@ bot.on("new_chat_members", async (msg) => {
                   <b>ID:</b> <code>${chatId}</code>
                   <b>Link:</b> ${chatusername}`;
 
-          bot.sendMessage(groupId, message, {
-            parse_mode: "HTML",
-            ...(process.env.LOG_REPLY_MESSAGE_ID ? { reply_to_message_id: Number(process.env.LOG_REPLY_MESSAGE_ID) } : {})
-          }).catch((error) => {
-            console.error(
-              `Erro ao enviar mensagem para o grupo ${chatId}: ${error}`
-            );
-          });
+          await notifyLog(message, { parse_mode: "HTML" });
         }
 
         bot.sendMessage(
@@ -263,7 +259,7 @@ bot.on("new_chat_members", async (msg) => {
   }
 });
 
-bot.on("left_chat_member", async (msg) => {
+onSafe("left_chat_member", async (msg) => {
   const botUser = await bot.getMe();
   if (msg.left_chat_member.id === botUser.id && String(msg.chat.id) === String(groupId)) {
     console.log("Bot left the group!");
@@ -303,7 +299,7 @@ const pageMarkup = (page, count) => ({
     ...(page < count - 1 ? [{ text: "Próxima", callback_data: `groups:${page + 1}` }] : []),
   ]].filter(buttons => buttons.length) },
 });
-bot.onText(/^\/grupos(?:@\w+)?(?:\s|$)/, async (message) => {
+onTextSafe(/^\/grupos(?:@\w+)?(?:\s|$)/, async (message) => {
   if (message.chat.type !== "private" || !(await is_dev(message.from.id))) return;
   try {
     const chats = await ChatModel.find({ chatId: { $lt: 0 } }).sort({ chatId: 1 });
@@ -322,7 +318,7 @@ bot.onText(/^\/grupos(?:@\w+)?(?:\s|$)/, async (message) => {
     for (const [key, state] of groupPages) if (Date.now() - state.at > 1800000) groupPages.delete(key);
   } catch (error) { console.error("Erro em /grupos:", error); }
 });
-bot.on("callback_query", async (query) => {
+onSafe("callback_query", async (query) => {
   if (!query.data || !/^groups:\d+$/.test(query.data) || !query.message) return;
   const key = `${query.message.chat.id}:${query.message.message_id}`;
   const state = groupPages.get(key);
@@ -349,7 +345,7 @@ bot.on("callback_query", async (query) => {
 
 // PING E STATS 
 
-bot.onText(/\/stats/, async (msg) => {
+onTextSafe(/\/stats/, async (msg) => {
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   if (!(await is_dev(userId))) return;
@@ -496,7 +492,7 @@ function timeFormatter(seconds) {
   return `${hoursFormatted}:${minutesFormatted}:${secondsFormatted}`;
 }
 
-bot.onText(/\/ping/, async (msg) => {
+onTextSafe(/\/ping/, async (msg) => {
   const start = new Date();
   const replied = await bot.sendMessage(msg.chat.id, "𝚙𝚘𝚗𝚐!");
   const end = new Date();
@@ -515,7 +511,7 @@ bot.onText(/\/ping/, async (msg) => {
 
 // Adicionar usuários devs
 
-bot.onText(/\/adddev (\d+)/, async (msg, match) => {
+onTextSafe(/\/adddev (\d+)/, async (msg, match) => {
   const user_id = msg.from.id;
   const userId = match[1];
 
@@ -551,7 +547,7 @@ bot.onText(/\/adddev (\d+)/, async (msg, match) => {
   await bot.sendMessage(user_id, `Usuário ${userId} foi promovido a dev.`);
 });
 
-bot.onText(/\/deldev (\d+)/, async (msg, match) => {
+onTextSafe(/\/deldev (\d+)/, async (msg, match) => {
   const user_id = msg.from.id;
   const userId = match[1];
 
@@ -591,7 +587,7 @@ bot.onText(/\/deldev (\d+)/, async (msg, match) => {
 
 // Transmissão
 
-bot.onText(/^(\/broadcast|\/bc)\b/, async (msg, match) => {
+onTextSafe(/^(\/broadcast|\/bc)\b/, async (msg, match) => {
   const user_id = msg.from.id;
   if (!(await is_dev(user_id))) {
     return;
@@ -655,7 +651,7 @@ bot.onText(/^(\/broadcast|\/bc)\b/, async (msg, match) => {
 
 // NOVIDADES — broadcast formatado de atualizações do bot
 
-bot.onText(/^\/novidades\b/, async (msg) => {
+onTextSafe(/^\/novidades\b/, async (msg) => {
   const userId = msg.from.id;
   if (!(await is_dev(userId))) return;
   if (msg.chat.type !== "private") return;
@@ -695,7 +691,7 @@ bot.onText(/^\/novidades\b/, async (msg) => {
 
 // BAN UNBAN E LISTA BAN (GRUPOS)
 
-bot.onText(/\/ban/, async (message) => {
+onTextSafe(/\/ban/, async (message) => {
   const userId = message.from.id;
   const chatId = message.text.split(" ")[1];
 
@@ -738,13 +734,7 @@ bot.onText(/\/ban/, async (message) => {
   <b>ID:</b> <code>${chatId}</code>
   <b>Dev:</b> ${chatUsername}`;
 
-  bot.sendMessage(groupId, banMessage, { parse_mode: "HTML", ...(process.env.LOG_REPLY_MESSAGE_ID ? { reply_to_message_id: Number(process.env.LOG_REPLY_MESSAGE_ID) } : {}) }).catch(
-    (error) => {
-      console.error(
-        `Erro ao enviar mensagem para o grupo ${chatId}: ${error}`
-      );
-    }
-  );
+  await notifyLog(banMessage, { parse_mode: "HTML" });
 
   await ChatModel.updateOne({ chatId: chatId }, { $set: { isBlocked: true } });
   await bot.sendMessage(chatId, `O bot foi removido do grupo.`);
@@ -756,7 +746,7 @@ bot.onText(/\/ban/, async (message) => {
   );
 });
 
-bot.onText(/\/unban/, async (message) => {
+onTextSafe(/\/unban/, async (message) => {
   const userId = message.from.id;
   const chatId = message.text.split(" ")[1];
 
@@ -805,13 +795,7 @@ bot.onText(/\/unban/, async (message) => {
   <b>ID:</b> <code>${chatId}</code>
   <b>Dev:</b> ${devUsername}`;
 
-  bot.sendMessage(groupId, banMessage, { parse_mode: "HTML", ...(process.env.LOG_REPLY_MESSAGE_ID ? { reply_to_message_id: Number(process.env.LOG_REPLY_MESSAGE_ID) } : {}) }).catch(
-    (error) => {
-      console.error(
-        `Erro ao enviar mensagem para o grupo ${chatId}: ${error}`
-      );
-    }
-  );
+  await notifyLog(banMessage, { parse_mode: "HTML" });
 
   await ChatModel.updateOne({ chatId: chatId }, { $set: { isBlocked: false } });
   await bot.sendMessage(
@@ -821,7 +805,7 @@ bot.onText(/\/unban/, async (message) => {
 });
 
 
-bot.onText(/\/banned/, async (message) => {
+onTextSafe(/\/banned/, async (message) => {
   const userId = message.from.id;
 
   if (message.chat.type !== "private") {
@@ -892,7 +876,7 @@ bot.onText(/\/banned/, async (message) => {
 
   await bot.sendMessage(message.chat.id, messageChunks[index], markup(index));
 
-  bot.on("callback_query", async (query) => {
+  onSafe("callback_query", async (query) => {
     if (query.data.startsWith("banned:")) {
       index = Number(query.data.split(":")[1]);
       if (
@@ -914,7 +898,7 @@ bot.onText(/\/banned/, async (message) => {
   });
 });
 
-bot.onText(/\/devs/, async (message) => {
+onTextSafe(/\/devs/, async (message) => {
   const chatId = message.chat.id;
   const userId = message.from.id;
 
@@ -956,7 +940,7 @@ bot.onText(/\/devs/, async (message) => {
 
 // ENVIO DE TRANSMISSÃO PARA TODOS OS GRUPOS
 
-bot.onText(/\/sendgp/, async (msg, match) => {
+onTextSafe(/\/sendgp/, async (msg, match) => {
   const user_id = msg.from.id;
   if (!(await is_dev(user_id))) {
     return;
@@ -1041,7 +1025,7 @@ bot.onText(/\/sendgp/, async (msg, match) => {
 
 // Desativar encaminhamento no grupo
 
-bot.onText(/\/fwdoff/, async (msg) => {
+onTextSafe(/\/fwdoff/, async (msg) => {
   if (msg.chat.type !== "group" && msg.chat.type !== "supergroup") {
     return;
   }
@@ -1080,7 +1064,7 @@ bot.onText(/\/fwdoff/, async (msg) => {
 // Ativar encaminhamento no grupo
 
 
-bot.onText(/\/fwdon/, async (msg) => {
+onTextSafe(/\/fwdon/, async (msg) => {
   if (msg.chat.type !== "group" && msg.chat.type !== "supergroup") {
     return;
   }
@@ -1116,7 +1100,7 @@ bot.onText(/\/fwdon/, async (msg) => {
   }
 });
 
-bot.onText(/\/fwrds/, async (msg) => {
+onTextSafe(/\/fwrds/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -1159,7 +1143,7 @@ bot.onText(/\/fwrds/, async (msg) => {
 
 //ENVIO DE TRANSMISSÃO PARA CANAL DE INTERSEÇÃO
 
-bot.onText(/\/sendit/, async (msg, match) => {
+onTextSafe(/\/sendit/, async (msg, match) => {
   const user_id = msg.from.id;
   if (!(await is_dev(user_id))) {
     return;
@@ -1194,7 +1178,7 @@ bot.onText(/\/sendit/, async (msg, match) => {
 let translationButtons = [];
 let user;
 
-bot.onText(/\/traducao/, async (msg) => {
+onTextSafe(/\/traducao/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -1244,7 +1228,7 @@ bot.onText(/\/traducao/, async (msg) => {
 
 // Interseções
 
-bot.onText(/\/intercessao/, async (msg) => {
+onTextSafe(/\/intercessao/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -1252,14 +1236,14 @@ bot.onText(/\/intercessao/, async (msg) => {
 
   try {
     bot.sendMessage(userId, 'Por favor, digite o seu nome de quem quer a oração:');
-    bot.once('message', (nomeMsg) => {
+    onceSafe('message', (nomeMsg) => {
       const nome = nomeMsg.text;
 
       bot.sendMessage(userId, 'Por favor, digite o motivo da sua oração:');
-      bot.once('message', (motivoMsg) => {
+      onceSafe('message', (motivoMsg) => {
         const motivo = motivoMsg.text;
 
-        bot.sendMessage(userId, 'Você deseja enviar esta oração para revisão?', {
+        return bot.sendMessage(userId, 'Você deseja enviar esta oração para revisão?', {
           reply_markup: {
             inline_keyboard: [
               [
@@ -1283,7 +1267,7 @@ bot.onText(/\/intercessao/, async (msg) => {
 
 // EXPLICAÇÃO DAS TRADUÇÕES
 
-bot.onText(/^\/infotradu$/, (message) => {
+onTextSafe(/^\/infotradu$/, (message) => {
   infotraduCommand(bot, message);
 });
 
@@ -1292,11 +1276,11 @@ infotraduCommand
 // start
 
 
-bot.onText(/^\/start$/, (message) => {
+onTextSafe(/^\/start$/, (message) => {
   startCommand(bot, message);
 });
 
-bot.onText(/^\/start (.+)$/, async (message, match) => {
+onTextSafe(/^\/start (.+)$/, async (message, match) => {
   startCommand(bot, message);
   const ref = match[1].trim();
   if (ref) {
@@ -1310,34 +1294,34 @@ bot.onText(/^\/start (.+)$/, async (message, match) => {
 });
 
 // help
-bot.onText(/^\/help$/, (message) => {
+onTextSafe(/^\/help$/, (message) => {
   helpCommand(bot, message);
 });
 
 //livros
-bot.onText(/^\/livros$/, (message) => {
+onTextSafe(/^\/livros$/, (message) => {
   livrosCommand(bot, message);
 });
 
 // planos
-bot.onText(/^\/plano$/, (message) => {
+onTextSafe(/^\/plano$/, (message) => {
   planoCommand(bot, message);
 });
 
 // comandos
-bot.onText(/^\/comandos$/, (message) => {
+onTextSafe(/^\/comandos$/, (message) => {
   comandosCommand(bot, message);
 });
 
 // dia
-bot.onText(/^\/dia$/, (message) => {
+onTextSafe(/^\/dia$/, (message) => {
   diaCommand(bot, message);
 });
 
 
 // PLANO BÍBLICO
 
-bot.onText(/\/planobiblico/, async (msg) => {
+onTextSafe(/\/planobiblico/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -1554,7 +1538,7 @@ const userJob = new CronJob(
 userJob.start();
 
 
-bot.on("callback_query", async (query) => {
+onSafe("callback_query", async (query) => {
   const userId = query.from.id;
   const chatId = query.from.id;
   const firstName = query.from.first_name;
@@ -2601,7 +2585,7 @@ bot.on("callback_query", async (query) => {
 
 // ORAÇÃO
 
-bot.onText(/\/oracao/, async (msg) => {
+onTextSafe(/\/oracao/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2630,7 +2614,7 @@ bot.onText(/\/oracao/, async (msg) => {
   }
 });
 
-bot.onText(/\/addmotivo ?(.+)?/, async (msg, match) => {
+onTextSafe(/\/addmotivo ?(.+)?/, async (msg, match) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2667,7 +2651,7 @@ bot.onText(/\/addmotivo ?(.+)?/, async (msg, match) => {
   }
 });
 
-bot.onText(/\/delmotivo ?(.+)?/, async (msg, match) => {
+onTextSafe(/\/delmotivo ?(.+)?/, async (msg, match) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2697,7 +2681,7 @@ bot.onText(/\/delmotivo ?(.+)?/, async (msg, match) => {
   }
 });
 
-bot.onText(/\/horariooracao ?(.+)?/, async (msg, match) => {
+onTextSafe(/\/horariooracao ?(.+)?/, async (msg, match) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2733,7 +2717,7 @@ bot.onText(/\/horariooracao ?(.+)?/, async (msg, match) => {
   }
 });
 
-bot.onText(/\/delhorario/, async (msg) => {
+onTextSafe(/\/delhorario/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2792,7 +2776,7 @@ async function verificarHorarioOracao() {
 
 setInterval(verificarHorarioOracao, 60000);
 
-bot.onText(/\/ajudaoracao/, (msg) => {
+onTextSafe(/\/ajudaoracao/, (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2811,7 +2795,7 @@ bot.onText(/\/ajudaoracao/, (msg) => {
 
 // ANOTAÇÃO
 
-bot.onText(/\/anotacao/, async (msg) => {
+onTextSafe(/\/anotacao/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2837,7 +2821,7 @@ bot.onText(/\/anotacao/, async (msg) => {
   }
 });
 
-bot.onText(/\/addanotacao ?(.+)?/, async (msg, match) => {
+onTextSafe(/\/addanotacao ?(.+)?/, async (msg, match) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2876,7 +2860,7 @@ bot.onText(/\/addanotacao ?(.+)?/, async (msg, match) => {
   }
 });
 
-bot.onText(/\/delanotacao ?(.+)?/, async (msg, match) => {
+onTextSafe(/\/delanotacao ?(.+)?/, async (msg, match) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2906,7 +2890,7 @@ bot.onText(/\/delanotacao ?(.+)?/, async (msg, match) => {
   }
 });
 
-bot.onText(/\/ajudaanotacao/, (msg) => {
+onTextSafe(/\/ajudaanotacao/, (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -2920,7 +2904,7 @@ bot.onText(/\/ajudaanotacao/, (msg) => {
 
 // RANKING DE FRENQUENCIA
 
-bot.onText(/\/topdias/, async (msg) => {
+onTextSafe(/\/topdias/, async (msg) => {
   try {
     const usuarios = await UserModel.find()
       .sort({ diasdeestudo: -1 })
@@ -2940,7 +2924,7 @@ bot.onText(/\/topdias/, async (msg) => {
 
 // RANKING DE PLANOS CONCLUÍDOS
 
-bot.onText(/\/topplanos/, async (msg) => {
+onTextSafe(/\/topplanos/, async (msg) => {
   try {
     const topPlanos = await PlanoModel.find({ planosConcluidos: { $gt: 0 } })
       .sort({ planosConcluidos: -1 })
@@ -3009,7 +2993,7 @@ loser.start();
 
 // STATUS
 
-bot.onText(/\/status/, async (msg) => {
+onTextSafe(/\/status/, async (msg) => {
   const userId = msg.from.id;
   const plano = await PlanoModel.findOne({ user_id: userId });
   const planoStatus = plano && plano.planoAtivo ? 'Ativo' : 'Inativo';
@@ -3085,7 +3069,7 @@ bot.onText(/\/status/, async (msg) => {
 
 // CANCELAR PLANO ATIVO
 
-bot.onText(/\/cancelarplano/, async (msg) => {
+onTextSafe(/\/cancelarplano/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -3128,7 +3112,7 @@ bot.onText(/\/cancelarplano/, async (msg) => {
 
 // consulta da bíblia inline
 
-bot.on('inline_query', async (query) => {
+onSafe('inline_query', async (query) => {
   try {
     const userId = query.from.id;
     let user = await UserModel.findOne({ user_id: userId });
@@ -3408,7 +3392,7 @@ function getMonthName(month) {
 
 // verisculo do dia
 
-bot.onText(/\/versoff/, async (msg) => {
+onTextSafe(/\/versoff/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -3444,7 +3428,7 @@ bot.onText(/\/versoff/, async (msg) => {
   );
 });
 
-bot.onText(/\/verson/, async (msg) => {
+onTextSafe(/\/verson/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -3512,6 +3496,7 @@ async function getVersiculoUser(userId) {
         parse_mode: "HTML",
         reply_markup: inlineKeyboard,
       });
+      return true;
 
     } else {
       console.log("Não há informações para o dia de hoje.");
@@ -3535,8 +3520,9 @@ const userVersJob = new CronJob(
           if (lastDate < cutoff) continue;
         }
         const userId = user.user_id;
-        await getVersiculoUser(userId);
-        console.log(`Mensagem enviada com sucesso para o grupo ${userId}`);
+        if (await getVersiculoUser(userId)) {
+          console.log(`Mensagem enviada com sucesso para o usuário ${userId}`);
+        }
       }
     } catch (error) {
       console.error("Error in morning job:", error.message);
@@ -3550,7 +3536,7 @@ userVersJob.start();
 
 // ESCOLHA DO TEMA DO GRUPO (VERSÍCULO)
 
-bot.onText(/\/verstema ?(.+)?/, async (msg, match) => {
+onTextSafe(/\/verstema ?(.+)?/, async (msg, match) => {
   if (msg.chat.type !== 'group' && msg.chat.type !== 'supergroup') {
     await bot.sendMessage(msg.chat.id, 'Esse comando só pode ser enviado em grupos.');
     return;
@@ -3654,6 +3640,7 @@ async function getAdoracao(chatId) {
         parse_mode: "HTML",
         reply_markup: inlineKeyboard,
       });
+      return true;
 
     } else {
       console.log("Não há informações para o dia de hoje.");
@@ -3671,8 +3658,9 @@ const adoracao = new CronJob(
       for (const chatModel of chatModels) {
         const chatId = chatModel.chatId;
         if (chatId !== groupId) {
-          await getAdoracao(chatId);
-          console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          if (await getAdoracao(chatId)) {
+            console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          }
         }
       }
     } catch (error) {
@@ -3718,6 +3706,7 @@ async function getAmor(chatId) {
         parse_mode: "HTML",
         reply_markup: inlineKeyboard,
       });
+      return true;
 
     } else {
       console.log("Não há informações para o dia de hoje.");
@@ -3735,8 +3724,9 @@ const amor = new CronJob(
       for (const chatModel of chatModels) {
         const chatId = chatModel.chatId;
         if (chatId !== groupId) {
-          await getAmor(chatId);
-          console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          if (await getAmor(chatId)) {
+            console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          }
         }
       }
     } catch (error) {
@@ -3781,6 +3771,7 @@ async function getConsolo(chatId) {
         parse_mode: "HTML",
         reply_markup: inlineKeyboard,
       });
+      return true;
 
     } else {
       console.log("Não há informações para o dia de hoje.");
@@ -3798,8 +3789,9 @@ const consolo = new CronJob(
       for (const chatModel of chatModels) {
         const chatId = chatModel.chatId;
         if (chatId !== groupId) {
-          await getConsolo(chatId);
-          console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          if (await getConsolo(chatId)) {
+            console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          }
         }
       }
     } catch (error) {
@@ -3843,6 +3835,7 @@ async function getEncorajamento(chatId) {
         parse_mode: "HTML",
         reply_markup: inlineKeyboard,
       });
+      return true;
 
     } else {
       console.log("Não há informações para o dia de hoje.");
@@ -3860,8 +3853,9 @@ const encorajamento = new CronJob(
       for (const chatModel of chatModels) {
         const chatId = chatModel.chatId;
         if (chatId !== groupId) {
-          await getEncorajamento(chatId);
-          console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          if (await getEncorajamento(chatId)) {
+            console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          }
         }
       }
     } catch (error) {
@@ -3906,6 +3900,7 @@ async function getFe(chatId) {
         parse_mode: "HTML",
         reply_markup: inlineKeyboard,
       });
+      return true;
 
     } else {
       console.log("Não há informações para o dia de hoje.");
@@ -3923,8 +3918,9 @@ const fe = new CronJob(
       for (const chatModel of chatModels) {
         const chatId = chatModel.chatId;
         if (chatId !== groupId) {
-          await getFe(chatId);
-          console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          if (await getFe(chatId)) {
+            console.log(`Mensagem enviada com sucesso para o grupo ${chatId}`);
+          }
         }
       }
     } catch (error) {
@@ -3982,7 +3978,7 @@ async function getVersiculoChannel() {
 
 const planoTransformado = require("../plans/transformado.json");
 
-bot.onText(/\/planotransformado/, async (msg) => {
+onTextSafe(/\/planotransformado/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -4133,7 +4129,7 @@ dailyJob.start();
 
 const planoSabedoriaDivina = require("../plans/sabedoriaDivina.json");
 
-bot.onText(/\/planosabedoriadnv/, async (msg) => {
+onTextSafe(/\/planosabedoriadnv/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -4329,7 +4325,7 @@ sabedoriaJob.start();
 
 // NOVO TESTAMENTO
 
-bot.onText(/\/planont/, async (msg) => {
+onTextSafe(/\/planont/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -4563,7 +4559,7 @@ novotestamentoJob.start();
 
 const planoOracoesPerigosas = require("../plans/oracoesperigosas.json");
 
-bot.onText(/\/planoop/, async (msg) => {
+onTextSafe(/\/planoop/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -4762,7 +4758,7 @@ OracoesJob.start();
 
 const planoBibliaParaTodos = require("../plans/bibliaparaTodos.json");
 
-bot.onText(/\/planobibliatd/, async (msg) => {
+onTextSafe(/\/planobibliatd/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -4960,7 +4956,7 @@ BptJob.start();
 
 const planoResturandoCasamentos = require("../plans/restaurandocasamento.json");
 
-bot.onText(/\/planocsr/, async (msg) => {
+onTextSafe(/\/planocsr/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -5159,7 +5155,7 @@ RcJob.start();
 
 const planoLinguagemDoAmor = require("../plans/cincolinguagensamor.json");
 
-bot.onText(/\/planolinguagemdoamor/, async (msg) => {
+onTextSafe(/\/planolinguagemdoamor/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -5356,7 +5352,7 @@ LaJob.start();
 
 const planoNamoroEraContemporanea = require("../plans/namoroeracontemporanea.json");
 
-bot.onText(/\/planonamoroctmp/, async (msg) => {
+onTextSafe(/\/planonamoroctmp/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -5556,7 +5552,7 @@ NcJob.start();
 
 const planoApocalipse = require("../plans/apocalipsepj.json");
 
-bot.onText(/\/planoapocalipse/, async (msg) => {
+onTextSafe(/\/planoapocalipse/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -5707,7 +5703,7 @@ apJob.start();
 const planoNamoroPB = require("../plans/namoropretonobranco.json");
 
 
-bot.onText(/\/planonamoropb/, async (msg) => {
+onTextSafe(/\/planonamoropb/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -5905,7 +5901,7 @@ NpbJob.start();
 const planoCursoCasamento = require("../plans/cursodocasamento.json");
 
 
-bot.onText(/\/planocasamento/, async (msg) => {
+onTextSafe(/\/planocasamento/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -6102,7 +6098,7 @@ CasamentoJob.start();
 
 const planoDivorcioACura = require("../plans/divorcioacura.json");
 
-bot.onText(/\/planodvc/, async (msg) => {
+onTextSafe(/\/planodvc/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -6299,7 +6295,7 @@ DivorcioJob.start();
 
 const planoDevocionais = require("../plans/devocionais.json");
 
-bot.onText(/\/planodevocionais/, async (msg) => {
+onTextSafe(/\/planodevocionais/, async (msg) => {
   if (msg.chat.type !== "private") {
     return;
   }
@@ -6437,7 +6433,7 @@ devocionaisJob.start();
 
 const planoSalmos = require("../plans/salmos30.json");
 
-bot.onText(/\/planosalmos/, async (msg) => {
+onTextSafe(/\/planosalmos/, async (msg) => {
   if (msg.chat.type !== "private") return;
   const userId = msg.from.id;
   const chatId = msg.chat.id;
@@ -6535,7 +6531,7 @@ salmosJob.start();
 
 const planoProverbios = require("../plans/proverbios30.json");
 
-bot.onText(/\/planoproverbios/, async (msg) => {
+onTextSafe(/\/planoproverbios/, async (msg) => {
   if (msg.chat.type !== "private") return;
   const userId = msg.from.id;
   const chatId = msg.chat.id;
@@ -6633,7 +6629,7 @@ proverbiosJob.start();
 
 const planoIdentidadeCristo = require("../plans/identidadecristo.json");
 
-bot.onText(/\/planoidemcristo/, async (msg) => {
+onTextSafe(/\/planoidemcristo/, async (msg) => {
   if (msg.chat.type !== "private") return;
   const userId = msg.from.id;
   const chatId = msg.chat.id;
@@ -6731,7 +6727,7 @@ identidadeCristoJob.start();
 
 const planoAnsiedadeFe = require("../plans/ansiedadefe.json");
 
-bot.onText(/\/planoansiedade/, async (msg) => {
+onTextSafe(/\/planoansiedade/, async (msg) => {
   if (msg.chat.type !== "private") return;
   const userId = msg.from.id;
   const chatId = msg.chat.id;
@@ -6827,7 +6823,7 @@ ansiedadeFeJob.start();
 
 // ─── CALLBACKS DE PAGINAÇÃO DOS NOVOS PLANOS ─────────────────────────────────
 
-bot.on("callback_query", async (query) => {
+onSafe("callback_query", async (query) => {
   const data = query.data;
   const chatId = query.message.chat.id;
   const messageId = query.message.message_id;
@@ -6894,7 +6890,7 @@ const onboardingJob = new CronJob("00 00 12 * * *", async () => {
 }, null, true, "America/Sao_Paulo");
 onboardingJob.start();
 
-bot.on("polling_error", (error) => {
+onSafe("polling_error", (error) => {
   console.error(`Erro no bot de polling: ${error}`);
 });
 
@@ -6904,26 +6900,7 @@ async function sendStatusMessage(text) {
   // O tópico configurado está fechado. Notificações são opcionais e ficam desligadas por padrão.
   // Reative somente após ajustar o destino: TELEGRAM_STATUS_NOTIFICATIONS=true
   if (process.env.TELEGRAM_STATUS_NOTIFICATIONS !== 'true') return null;
-  const replyId = Number(process.env.LOG_REPLY_MESSAGE_ID);
-  const options = Number.isSafeInteger(replyId) && replyId > 0
-    ? { reply_to_message_id: replyId }
-    : {};
-  try {
-    return await bot.sendMessage(groupId, text, options);
-  } catch (error) {
-    const description = error?.response?.body?.description || error?.message || '';
-    if (Object.hasOwn(options, 'reply_to_message_id') && /TOPIC_CLOSED|message to be replied not found|REPLY_MESSAGE_NOT_FOUND/i.test(description)) {
-      console.warn('Mensagem de status: referência de resposta indisponível; tentando enviar sem reply_to_message_id.');
-      try {
-        return await bot.sendMessage(groupId, text);
-      } catch (retryError) {
-        console.error('Não foi possível enviar a mensagem de status:', retryError);
-        return null;
-      }
-    }
-    console.error('Não foi possível enviar a mensagem de status:', error);
-    return null;
-  }
+  return notifyLog(text);
 }
 
 function sendBotOnlineMessage() {
